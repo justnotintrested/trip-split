@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="color-scheme" content="light dark">
+<title>Trip Split</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="hdr"></header>
+<main id="view"></main>
+<button id="fab" class="fab" data-a="newexp" aria-label="Add expense">+</button>
+<nav>
+  <button data-a="tab" data-v="expenses"><span>🧾</span>Expenses</button>
+  <button data-a="tab" data-v="balances"><span>⚖️</span>Balances</button>
+  <button data-a="tab" data-v="summary"><span>📊</span>Summary</button>
+  <button data-a="tab" data-v="people"><span>👥</span>People</button>
+  <button data-a="tab" data-v="more"><span>⚙️</span>More</button>
+</nav>
+<div id="modal"></div>
+<div id="toast" role="status"></div>
+<input type="file" id="importfile" accept="application/json,.json" hidden>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

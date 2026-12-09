@@ -1,0 +1,11 @@
+{
+  "name": "Trip Split",
+  "short_name": "Trip Split",
+  "description": "Track trip expenses and split them fairly.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f3",
+  "theme_color": "#0f766e",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

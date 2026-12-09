@@ -1,0 +1,42 @@
+# Trip Split
+
+A phone-friendly trip expense tracker for one organiser. Log who paid what, split it any way you like, and see exactly who owes whom. Rupees (₹) only. No server, no sign-up: it is a static web page that keeps your data in your own browser and works offline after the first load.
+
+## What it does
+
+- **People**: add anyone at any time. Each person has a veg / non-veg flag, a drinks flag, a share weight (1 adult, 0.5 child, 2 couple), an optional UPI ID, and optional joined / left dates.
+- **Expenses**: date, description, category, where it was paid, who paid, how (UPI / cash / card), notes or a receipt link.
+- **Flexible splits**, per item: everyone, selected people, veg only, non-veg only, drinkers only, non-drinkers only, or custom amounts. Tick *By weight* to split unevenly by weight.
+- **Restaurant bills**: one bill can have several items (shared dishes, non-veg dishes, drinks), plus a tax / service / tip amount shared in proportion to what each person ordered. A one-tap "Restaurant template" sets this up.
+- **Exact rounding**: money is handled in paise, so shares always add up to the bill to the last paisa.
+- **Balances**: paid, share, settled and net for each person, plus a short list of suggested payments to square everyone. "Mark paid" records it, "Pay via UPI" opens your UPI app, and the plan can be shared on WhatsApp.
+- **Kitty**: record money put into a common fund, pay expenses from it, and refund what is left.
+- **Summary**: totals by category, day, place, payer and payment mode, each person's share by category, plus optional trip and category budgets with warnings.
+- **Backup**: download / restore a JSON backup, or export expenses as CSV for Excel.
+
+## Put it on GitHub Pages
+
+1. Create a new repository on GitHub (for example `trip-split`) and push these files to the `main` branch.
+2. In the repo: **Settings → Pages → Build and deployment → Deploy from a branch → `main` / `/ (root)` → Save**.
+3. After a minute your app is live at `https://<your-username>.github.io/<repo-name>/`.
+4. Open that link on your phone and choose **Add to Home screen**.
+
+The repository holds only the app, never your trip data. A public repo does not expose your expenses.
+
+## Your data
+
+Everything is stored in the browser on the device you use (localStorage). That means:
+
+- Use one device and one browser consistently for the whole trip.
+- Clearing site data or uninstalling the browser erases it. Use **More → Download backup** regularly. The app reminds you after 10 changes.
+- To move to another device: download a backup, open the app there, and use **Restore from backup**.
+
+## Develop
+
+No build step. Open `index.html` in a browser, or serve the folder with any static server.
+
+```
+node tests/core.test.js
+```
+
+runs the tests for the split and balance engine (`core.js`).

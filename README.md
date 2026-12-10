@@ -8,6 +8,7 @@ A phone-friendly trip expense tracker for one organiser. Log who paid what, spli
 - **Expenses**: date, description, category, where it was paid, who paid, how (UPI / cash / card), notes or a receipt link.
 - **Flexible splits**, per item: everyone, selected people, veg only, non-veg only, drinkers only, non-drinkers only, or custom amounts. Tick *By weight* to split unevenly by weight.
 - **Restaurant bills**: one bill can have several items (shared dishes, non-veg dishes, drinks), plus a tax / service / tip amount shared in proportion to what each person ordered. A one-tap "Restaurant template" sets this up.
+- **Refunds**: open an expense and tap **↩ Refund** when money comes back (a cancelled room, a returned item). Partial or full; it reduces everyone's share in proportion, or only the people you tick. Choose who received the money (the payer by default, another person, or the kitty). Edit or delete a refund with ✎. The expense then shows what it really cost.
 - **Exact rounding**: money is handled in paise, so shares always add up to the bill to the last paisa.
 - **Balances**: paid, share, settled and net for each person, plus a short list of suggested payments to square everyone. "Mark paid" records it, "Pay via UPI" opens your UPI app, and the plan can be shared on WhatsApp.
 - **Kitty**: record money put into a common fund, pay expenses from it, and refund what is left.
@@ -30,6 +31,15 @@ Everything is stored in the browser on the device you use (localStorage). That m
 - Use one device and one browser consistently for the whole trip.
 - Clearing site data or uninstalling the browser erases it. Use **More → Download backup** regularly. The app reminds you after 10 changes.
 - To move to another device: download a backup, open the app there, and use **Restore from backup**.
+
+## Updating the app without losing data
+
+Trip data is stored in the browser under the key `tripSplit.v1`, separate from the app files, so publishing a new version never touches it. Rules to keep it that way:
+
+- Never change the storage key or the `v: 1` data format. New fields must be optional.
+- The first time a device runs a newer version, the app keeps an untouched copy of the old data (`tripSplit.v1.before-revN`); **More → Recover data from before the update** restores it.
+- Saved data that cannot be read is set aside (`tripSplit.v1.unreadable`) instead of being overwritten.
+- The service worker (`sw.js`) caches the app files. Bump its `CACHE` name whenever you publish a change so phones pick it up. Phones update in the background: the first open after publishing may still show the old version, the next one shows the new one (newer versions show a "new version is ready" banner).
 
 ## Develop
 

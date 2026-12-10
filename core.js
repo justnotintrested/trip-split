@@ -74,6 +74,34 @@
     return { shares };
   }
 
+  // Refunds: money that came back for an expense. Each refund reduces people's shares in proportion
+  // to what they currently owe on that expense (or only for the selected people), and the person (or
+  // kitty) that received the money is debited from "paid" so the books stay balanced.
+  function applyRefunds(exp, base, people, errors) {
+    const shares = Object.assign({}, base);
+    const out = [];
+    let refunded = 0;
+    const valid = id => id === 'kitty' || people.some(p => p.id === id);
+    (exp.refunds || []).forEach((rf, i) => {
+      const label = 'Refund ' + (i + 1);
+      const amt = P(rf.amount);
+      if (amt <= 0) { errors.push(label + ': enter an amount'); return; }
+      const w = {};
+      let cap = 0;
+      const pool = rf.mode === 'sel' ? (rf.sel || []) : Object.keys(shares);
+      pool.forEach(id => { if (shares[id] > 0) { w[id] = shares[id]; cap += shares[id]; } });
+      if (!cap) { errors.push(label + ': nobody has a share left to refund'); return; }
+      if (amt > cap) { errors.push(label + ': ₹' + fmt(amt) + ' is more than the ₹' + fmt(cap) + ' that can still be refunded'); return; }
+      const a = allocate(amt, w);
+      Object.keys(a).forEach(id => { shares[id] -= a[id]; });
+      refunded += amt;
+      const to = rf.to || exp.payer;
+      if (!valid(to)) errors.push(label + ': the person who received it was removed');
+      out.push({ id: rf.id, to, amount: amt });
+    });
+    return { shares, refunds: out, refunded };
+  }
+
   function expenseShares(exp, people) {
     const errors = [];
     const shares = {};
@@ -97,7 +125,10 @@
       else Object.keys(ex).forEach(id => { shares[id] = (shares[id] || 0) + ex[id]; });
     }
     Object.keys(shares).forEach(id => { if (shares[id] <= 0) delete shares[id]; });
-    return { shares, amount: itemsSum + extra, errors };
+    const gross = itemsSum + extra;
+    const rr = applyRefunds(exp, shares, people, errors);
+    Object.keys(rr.shares).forEach(id => { if (rr.shares[id] <= 0) delete rr.shares[id]; });
+    return { shares: rr.shares, amount: gross - rr.refunded, gross, refunded: rr.refunded, refunds: rr.refunds, errors };
   }
 
   // Greedy settle-up: at most (n-1) payments.
@@ -130,11 +161,16 @@
     state.expenses.forEach(e => {
       const r = expenseShares(e, people);
       results[e.id] = r;
-      total += r.amount;
+      total += r.amount; // what the trip really cost, after refunds
       if (r.errors.length) problems++;
-      if (e.payer === 'kitty') { kittyPaid += r.amount; kittyUsed = true; }
-      else if (e.payer in paid) paid[e.payer] += r.amount;
+      if (e.payer === 'kitty') { kittyPaid += r.gross; kittyUsed = true; }
+      else if (e.payer in paid) paid[e.payer] += r.gross;
       else problems++; // payer no longer exists
+      r.refunds.forEach(f => {
+        if (f.to === 'kitty') { kittyPaid -= f.amount; kittyUsed = true; }
+        else if (f.to in paid) paid[f.to] -= f.amount;
+        else problems++; // refund receiver no longer exists
+      });
       Object.keys(r.shares).forEach(id => {
         if (id in share) { share[id] += r.shares[id]; shareSum += r.shares[id]; }
       });
@@ -184,12 +220,12 @@
       return '"' + s.replace(/"/g, '""') + '"';
     };
     const names = state.people.map(p => p.name);
-    const rows = [['Date', 'Description', 'Place', 'Category', 'Paid by', 'Paid via', 'Total (INR)']
+    const rows = [['Date', 'Description', 'Place', 'Category', 'Paid by', 'Paid via', 'Paid (INR)', 'Refunded (INR)', 'Net cost (INR)']
       .concat(names.map(n => 'Share: ' + n)).concat(['Notes'])];
     const nameOf = id => id === 'kitty' ? 'Kitty' : ((state.people.find(p => p.id === id) || {}).name || '(removed)');
     state.expenses.slice().sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).forEach(e => {
       const r = ledger.results[e.id];
-      rows.push([e.date, e.desc, e.place, e.category, nameOf(e.payer), e.mode, fmt(r.amount)]
+      rows.push([e.date, e.desc, e.place, e.category, nameOf(e.payer), e.mode, fmt(r.gross), fmt(r.refunded), fmt(r.amount)]
         .concat(state.people.map(p => fmt(r.shares[p.id] || 0))).concat([e.note]));
     });
     return '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');

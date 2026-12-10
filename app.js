@@ -1,7 +1,9 @@
 (function () {
   'use strict';
   const C = window.Core;
-  const KEY = 'tripSplit.v1';
+  const KEY = 'tripSplit.v1';   // never change: it is where every device already keeps its data
+  const APP_REV = 2;            // 2 = refunds. Data format is unchanged (still v1); new fields are optional.
+  const PRE_KEY = KEY + '.before-rev' + APP_REV;
   const MODES = ['UPI', 'Cash', 'Card', 'Other'];
   const DEFAULT_CATS = ['Food', 'Drinks', 'Stay', 'Transport', 'Fuel & tolls', 'Activities', 'Tickets', 'Shopping', 'Misc'];
   const RULE_LABEL = Object.fromEntries(C.RULES);
@@ -20,19 +22,44 @@
 
   /* ---------- state ---------- */
   function defaults() {
-    return { v: 1, trip: { name: 'My Trip', budget: '' }, categories: DEFAULT_CATS.slice(), budgets: {}, people: [], expenses: [], settlements: [], lastPayer: '', lastBackup: null, changes: 0 };
+    return { v: 1, trip: { name: 'My Trip', budget: '' }, categories: DEFAULT_CATS.slice(), budgets: {}, people: [], expenses: [], settlements: [], lastPayer: '', lastBackup: null, changes: 0, appRev: APP_REV };
   }
+  // Fill in anything an older save does not have, without touching what it does have.
+  function hydrate(j) {
+    const d = defaults();
+    const s = Object.assign(d, j);
+    ['people', 'expenses', 'settlements', 'categories'].forEach(k => { if (!Array.isArray(s[k])) s[k] = defaults()[k]; });
+    s.trip = Object.assign({ name: 'My Trip', budget: '' }, s.trip || {});
+    s.budgets = s.budgets || {};
+    s.expenses.forEach(e => { if (!Array.isArray(e.refunds)) e.refunds = []; });
+    return s;
+  }
+  function hasPre() { try { return !!localStorage.getItem(PRE_KEY); } catch (e) { return false; } }
   function load() {
-    try { const j = JSON.parse(localStorage.getItem(KEY)); if (j && j.v === 1) return Object.assign(defaults(), j); } catch (e) { /* ignore */ }
-    return defaults();
+    let raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { return defaults(); }
+    if (!raw) return defaults();
+    let j = null;
+    try { j = JSON.parse(raw); } catch (e) { /* handled below */ }
+    if (!j || j.v !== 1 || !Array.isArray(j.people) || !Array.isArray(j.expenses)) {
+      // Never let a save we cannot read be silently replaced by an empty trip: keep a copy aside.
+      try { localStorage.setItem(KEY + '.unreadable', raw); } catch (e) { /* ignore */ }
+      setTimeout(() => toast('⚠ Saved data could not be read. A copy was kept on this device.'), 300);
+      return defaults();
+    }
+    // First time this device runs a newer version: keep an untouched copy of the data as it was.
+    if ((j.appRev || 1) < APP_REV) {
+      try { if (!localStorage.getItem(PRE_KEY)) localStorage.setItem(PRE_KEY, raw); } catch (e) { /* ignore */ }
+    }
+    return hydrate(j);
   }
   let S = load(), L = null, view = 'expenses';
   const filt = { q: '', cat: '', payer: '' };
   const expanded = new Set();
-  let draft = null, editingId = null;
+  let draft = null, editingId = null, rdraft = null, updateReady = false;
 
   function persist() {
-    try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
+    try { S.appRev = APP_REV; localStorage.setItem(KEY, JSON.stringify(S)); return true; }
     catch (e) { toast('⚠ Could not save on this device. Export a backup now.'); return false; }
   }
   function save() { S.changes = (S.changes || 0) + 1; persist(); render(); }
@@ -52,7 +79,8 @@
   }
   function headerHTML() {
     const n = S.changes || 0;
-    const banner = n >= 10 ? `<div class="banner">⚠ ${n} changes since your last backup <button class="btn sm" data-a="exportjson">Back up now</button></div>` : '';
+    const upd = updateReady ? '<div class="banner">✨ A new version is ready <button class="btn sm" data-a="reloadapp">Reload</button></div>' : '';
+    const banner = upd + (n >= 10 ? `<div class="banner">⚠ ${n} changes since your last backup <button class="btn sm" data-a="exportjson">Back up now</button></div>` : '');
     return `<div class="hrow"><div><h1>${esc(S.trip.name)}</h1><small>${S.expenses.length} expenses · ${S.people.length} people</small></div><div class="tot">${inr(L.total)}<small>total spent</small></div></div>${banner}`;
   }
   function emptyState(icon, title, text, btn, action) {
@@ -96,20 +124,27 @@
     const r = L.results[e.id], open = expanded.has(e.id);
     const payerOk = e.payer === 'kitty' || S.people.some(p => p.id === e.payer);
     const bad = r.errors.length > 0 || !payerOk;
+    const amtHTML = r.refunded > 0
+      ? `<div class="amt" style="text-align:right">${inr(r.amount)}<div class="meta"><s>${inr(r.gross)}</s> · ${r.amount === 0 ? 'fully refunded' : '↩ ' + inr(r.refunded)}</div></div>`
+      : `<div class="amt">${inr(r.amount)}</div>`;
     let d = '';
     if (open) {
       const rows = (e.items || []).map(it => `<div class="row"><span class="grow">${esc(it.label || 'Item')} <span class="muted">· ${esc(ruleText(it))}</span></span><b>${inr(C.P(it.amount))}</b></div>`).join('');
       const extra = C.P(e.extra) > 0 ? `<div class="row"><span class="grow">Tax / service / tip <span class="muted">· shared in proportion</span></span><b>${inr(C.P(e.extra))}</b></div>` : '';
       const chips = S.people.filter(p => r.shares[p.id] > 0).map(p => `<span class="chip s">${esc(p.name)} ${inr(r.shares[p.id])}</span>`).join('');
-      d = `<div style="margin-top:8px">${rows}${extra}<h4>Each person's share</h4><div class="chips">${chips || '<span class="muted">—</span>'}</div>
+      const rfRows = (e.refunds || []).map(f => {
+        const who = f.mode === 'sel' ? ' · for ' + (f.sel || []).map(pname).join(', ') : '';
+        return `<div class="row"><span class="grow">↩ Refund${f.date ? ' · ' + fmtShort(f.date) : ''} <span class="muted">· back to ${esc(pname(f.to || e.payer))}${esc(who)}${f.note ? ' · ' + esc(f.note) : ''}</span></span><b class="gain">−${inr(C.P(f.amount))}</b><button class="x" data-a="editrefund" data-id="${e.id}" data-rid="${esc(f.id)}" aria-label="Edit refund">✎</button></div>`;
+      }).join('');
+      d = `<div style="margin-top:8px">${rows}${extra}${rfRows}<h4>Each person's share</h4><div class="chips">${chips || '<span class="muted">—</span>'}</div>
         ${r.errors.length ? `<div class="err">${r.errors.map(esc).join('<br>')}</div>` : ''}
         ${!payerOk ? '<div class="err">The person who paid was removed. Edit this expense and choose a payer.</div>' : ''}
         ${e.note ? `<div class="meta">📝 ${linkify(e.note)}</div>` : ''}
-        <div class="row gap"><button class="btn sm" data-a="editexp" data-id="${e.id}">Edit</button><button class="btn sm" data-a="dupexp" data-id="${e.id}">Duplicate</button><button class="btn sm danger" data-a="delexp" data-id="${e.id}">Delete</button></div></div>`;
+        <div class="row gap">${r.amount > 0 ? `<button class="btn sm" data-a="newrefund" data-id="${e.id}">↩ Refund</button>` : ''}<button class="btn sm" data-a="editexp" data-id="${e.id}">Edit</button><button class="btn sm" data-a="dupexp" data-id="${e.id}">Duplicate</button><button class="btn sm danger" data-a="delexp" data-id="${e.id}">Delete</button></div></div>`;
     }
     return `<article class="card exp ${bad ? 'bad' : ''}"><div class="row" data-a="toggle" data-id="${e.id}"><div class="grow"><b>${esc(e.desc)}</b>${bad ? ' ⚠' : ''}
       <div class="meta">${esc(e.category)}${e.place ? ' · ' + esc(e.place) : ''} · paid by ${esc(pname(e.payer))} · ${esc(e.mode || '')}</div></div>
-      <div class="amt">${inr(r.amount)}</div></div>${d}</article>`;
+      ${amtHTML}</div>${d}</article>`;
   }
 
   /* ----- balances ----- */
@@ -130,7 +165,7 @@
     }).join('');
     const log = S.settlements.slice().sort((a, b) => a.date < b.date ? 1 : -1).map(s =>
       `<div class="card row"><div class="grow">${esc(pname(s.from))} → ${esc(pname(s.to))} <b>${inr(C.P(s.amount))}</b><div class="meta">${fmtDay(s.date)}${s.note ? ' · ' + esc(s.note) : ''}</div></div><button class="x" data-a="delpay" data-id="${s.id}" aria-label="Delete">🗑</button></div>`).join('');
-    return `<div class="card scroll"><table><thead><tr><th>Person</th><th>Paid</th><th>Share</th><th>Settled</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table></div>
+    return `<div class="card scroll"><table><thead><tr><th>Person</th><th>Paid</th><th>Share</th><th>Settled</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table></div>${S.expenses.some(e => (e.refunds || []).length) ? '<p class="hint">"Paid" is after any refunds that person received.</p>' : ''}
       <div class="${L.ok ? 'ok' : 'err'}">${L.ok ? '✓ All shares add up exactly to the bills.' : '⚠ Some expenses have split errors (marked red on the Expenses tab). Balances may be off until fixed.'}</div>
       ${kitty}
       <h2>Settle up</h2>
@@ -195,7 +230,9 @@
         <p class="hint" style="margin-top:0">Your data lives only in this browser on this device. Back it up regularly. Last backup: <b>${esc(lb)}</b></p>
         <div class="row gap"><button class="btn sm pri" data-a="exportjson">Download backup</button><button class="btn sm" data-a="importjson">Restore from backup</button><button class="btn sm" data-a="exportcsv">Export expenses (CSV for Excel)</button></div></div>
       <h2>Install on your phone</h2><div class="card hint">Open this page in Chrome (Android) or Safari (iPhone), then use <b>Add to Home screen</b>. After the first load it works without internet.</div>
-      <h2>Danger zone</h2><div class="card"><button class="btn danger sm" data-a="reset">Erase everything on this device</button></div>`;
+      <h2>Danger zone</h2><div class="card"><button class="btn danger sm" data-a="reset">Erase everything on this device</button></div>
+      ${hasPre() ? '<div class="card"><div class="hint" style="margin-top:0">A safety copy of your data from before the last update is kept on this device.</div><button class="btn sm" data-a="restorepre">Recover data from before the update</button></div>' : ''}
+      <p class="hint" style="text-align:center">Trip Split · version ${APP_REV}</p>`;
   }
 
   /* ---------- modal ---------- */
@@ -207,7 +244,7 @@
   }
   function closeModal() {
     const m = $('#modal');
-    m.classList.remove('open'); m.innerHTML = ''; draft = null; editingId = null;
+    m.classList.remove('open'); m.innerHTML = ''; draft = null; editingId = null; rdraft = null;
     document.body.classList.remove('noscroll');
   }
 
@@ -325,6 +362,7 @@
     const exp = {
       id: editingId || uid(), date: d.date, desc: d.desc.trim(), place: d.place.trim(), category: d.category, payer: d.payer, mode: d.mode, note: d.note.trim(),
       extra: Math.max(0, parseFloat(d.extra) || 0),
+      refunds: editingId ? ((S.expenses.find(x => x.id === editingId) || {}).refunds || []) : [], // editing must never drop refunds
       items: items.map(it => ({ label: it.label.trim(), amount: parseFloat(it.amount) || 0, rule: it.rule, weighted: !!it.weighted && it.rule !== 'custom', sel: it.rule === 'sel' ? it.sel.slice() : [], custom: it.rule === 'custom' ? numCustom(it.custom) : {} }))
     };
     if (!errs.length) C.expenseShares(exp, S.people).errors.forEach(x => errs.push(x));
@@ -342,6 +380,7 @@
   /* ---------- people editor ---------- */
   function usedBy(id) {
     return S.expenses.some(e => e.payer === id || (e.items || []).some(it => (it.sel || []).indexOf(id) >= 0 || (it.custom && it.custom[id] != null))) ||
+      S.expenses.some(e => (e.refunds || []).some(f => f.to === id || (f.sel || []).indexOf(id) >= 0)) ||
       S.settlements.some(s => s.from === id || s.to === id) || L.share[id] > 0;
   }
   function openPerson(id) {
@@ -424,6 +463,95 @@
     closeModal(); save(); toast('Payment recorded');
   }
 
+  /* ---------- refunds ---------- */
+  const refundBase = (e, withoutId) => Object.assign({}, e, { refunds: (e.refunds || []).filter(x => x.id !== withoutId) });
+  function openRefund(expId, refundId) {
+    const e = S.expenses.find(x => x.id === expId);
+    if (!e) return;
+    const old = refundId ? (e.refunds || []).find(x => x.id === refundId) : null;
+    const base = C.expenseShares(refundBase(e, refundId), S.people);
+    rdraft = { expId, refundId: old ? old.id : null, room: base.amount };
+    const mode = old && old.mode === 'sel' ? 'sel' : 'all';
+    const sel = mode === 'sel' ? (old.sel || []) : [];
+    const holders = S.people.filter(p => base.shares[p.id] > 0);
+    const to = old ? (old.to || e.payer) : e.payer;
+    const radio = (val, label) => `<label class="chip ${mode === val ? 'on' : ''}"><input type="radio" name="r-mode" value="${val}" ${mode === val ? 'checked' : ''}>${label}</label>`;
+    showModal(`<div class="sh-h"><b>${old ? 'Edit refund' : 'Refund'} · ${esc(e.desc)}</b><button class="x" data-a="close" aria-label="Close">✕</button></div>
+      <div class="sh-b" id="rf">
+        <p class="hint" style="margin-top:0">Paid ${inr(base.gross)}. Up to ${inr(base.amount)} can still be refunded.</p>
+        <div class="grid2">
+          <label class="f">Refund amount (₹)<input type="number" inputmode="decimal" step="0.01" min="0" id="r-amt" value="${old ? esc(old.amount) : ''}"></label>
+          <label class="f">Date<input type="date" id="r-date" value="${esc((old && old.date) || todayStr())}"></label>
+          <div class="span2"><button class="btn sm" type="button" data-a="fullrefund">Refund everything left (${inr(base.amount)})</button></div>
+          <label class="f span2">The money came back to<select id="r-to">${personOpts(to)}${kittyOpt(to)}</select></label>
+        </div>
+        <h4>Whose share does it reduce?</h4>
+        <div class="radio">${radio('all', 'Everyone, in proportion')}${radio('sel', 'Only some people')}</div>
+        <div id="rsel" class="chips" style="${mode === 'sel' ? '' : 'display:none'}">${holders.map(p => `<label class="chip ${sel.indexOf(p.id) >= 0 ? 'on' : ''}"><input type="checkbox" data-rsel="${p.id}" ${sel.indexOf(p.id) >= 0 ? 'checked' : ''}>${esc(p.name)}</label>`).join('')}</div>
+        <label class="f" style="margin-top:8px">Note (optional)<input type="text" id="r-note" value="${esc((old && old.note) || '')}" placeholder="e.g. cancelled two rooms"></label>
+        <div id="rprev"></div><div id="ferr"></div>
+      </div>
+      <div class="sh-f">${old ? '<button class="btn danger sm" data-a="delrefund">Delete refund</button>' : ''}<div class="grow"></div><button class="btn pri" data-a="saverefund">Save refund</button></div>`, true);
+    refreshRefund();
+  }
+  function readRefund() {
+    const mode = (document.querySelector('input[name=r-mode]:checked') || {}).value === 'sel' ? 'sel' : 'all';
+    return {
+      id: rdraft.refundId || uid(), amount: parseFloat($('#r-amt').value) || 0, date: $('#r-date').value || todayStr(), to: $('#r-to').value, mode,
+      sel: mode === 'sel' ? Array.from(document.querySelectorAll('input[data-rsel]:checked')).map(x => x.dataset.rsel) : [], note: $('#r-note').value.trim()
+    };
+  }
+  function refundCheck(e, rf) {
+    const baseExp = refundBase(e, rdraft.refundId);
+    const before = C.expenseShares(baseExp, S.people);
+    const after = C.expenseShares(Object.assign({}, baseExp, { refunds: baseExp.refunds.concat([rf]) }), S.people);
+    return { before, after, errs: after.errors.filter(x => before.errors.indexOf(x) < 0) };
+  }
+  function refreshRefund() {
+    if (!rdraft || !$('#rprev')) return;
+    const e = S.expenses.find(x => x.id === rdraft.expId);
+    if (!e) return;
+    const rf = readRefund();
+    $('#rsel').style.display = rf.mode === 'sel' ? '' : 'none';
+    if (!(rf.amount > 0)) { $('#rprev').innerHTML = '<div class="hint">Enter the refund amount to see whose share it reduces.</div>'; return; }
+    const c = refundCheck(e, rf);
+    const chips = S.people.map(p => [p, (c.before.shares[p.id] || 0) - (c.after.shares[p.id] || 0)]).filter(x => x[1] > 0)
+      .map(x => `<span class="chip s">${esc(x[0].name)} −${inr(x[1])}</span>`).join('');
+    $('#rprev').innerHTML = `<h4>Shares reduced</h4>${chips ? `<div class="chips">${chips}</div>` : ''}` +
+      (c.errs.length ? `<div class="err">${c.errs.map(esc).join('<br>')}</div>` : `<div class="hint">The expense will then cost ${inr(c.after.amount)}.</div>`);
+  }
+  function saveRefund() {
+    const e = S.expenses.find(x => x.id === rdraft.expId);
+    if (!e) return closeModal();
+    const rf = readRefund();
+    const fail = m => { $('#ferr').innerHTML = `<div class="err">${esc(m)}</div>`; };
+    if (!(rf.amount > 0)) return fail('Enter the refund amount.');
+    if (rf.mode === 'sel' && !rf.sel.length) return fail('Tick at least one person, or choose "Everyone, in proportion".');
+    const c = refundCheck(e, rf);
+    if (c.errs.length) return fail(c.errs.join(' '));
+    const list = e.refunds || [];
+    const i = list.findIndex(x => x.id === rf.id);
+    if (i >= 0) list[i] = rf; else list.push(rf);
+    e.refunds = list;
+    expanded.add(e.id);
+    closeModal(); save(); toast('Refund recorded');
+  }
+  function deleteRefund() {
+    const eid = rdraft.expId, rid = rdraft.refundId;
+    const e = S.expenses.find(x => x.id === eid);
+    if (!e || !confirm('Delete this refund? The expense goes back to its earlier cost.')) return;
+    e.refunds = (e.refunds || []).filter(x => x.id !== rid);
+    closeModal(); save(); toast('Refund deleted');
+  }
+  function restorePre() {
+    try {
+      const j = JSON.parse(localStorage.getItem(PRE_KEY));
+      if (!j || !Array.isArray(j.people) || !Array.isArray(j.expenses)) throw new Error('bad');
+      if (!confirm('Replace what is on this device now with the copy from before the update (' + j.expenses.length + ' expenses)? Anything added since then will be lost.')) return;
+      S = hydrate(j); persist(); view = 'expenses'; render(); toast('Recovered');
+    } catch (err) { toast('Could not read the safety copy'); }
+  }
+
   /* ---------- export / import / share ---------- */
   function download(name, text, type) {
     const a = document.createElement('a');
@@ -450,6 +578,13 @@
     dupexp: t => openEditor(S.expenses.find(e => e.id === t.dataset.id), true),
     delexp: t => { const e = S.expenses.find(x => x.id === t.dataset.id); if (e && confirm('Delete "' + e.desc + '"?')) { S.expenses = S.expenses.filter(x => x.id !== e.id); save(); toast('Deleted'); } },
     toggle: t => { const id = t.dataset.id; if (expanded.has(id)) expanded.delete(id); else expanded.add(id); refreshList(); },
+    newrefund: t => openRefund(t.dataset.id, null),
+    editrefund: t => openRefund(t.dataset.id, t.dataset.rid),
+    fullrefund: () => { if (rdraft) { $('#r-amt').value = (rdraft.room / 100).toFixed(2); refreshRefund(); } },
+    saverefund: () => saveRefund(),
+    delrefund: () => deleteRefund(),
+    restorepre: () => restorePre(),
+    reloadapp: () => location.reload(),
     close: () => closeModal(),
     additem: () => { draft.items.push(newItem()); rerenderForm(); },
     delitem: t => { draft.items.splice(+t.dataset.i, 1); rerenderForm(); },
@@ -489,13 +624,15 @@
   // expense-editor bindings
   const modal = $('#modal');
   modal.addEventListener('input', e => {
+    if (rdraft) { if (e.target.closest('#rf')) refreshRefund(); return; }
     if (!draft) return;
     const t = e.target;
     if (t.matches('input[type=text],input[type=number],textarea')) { apply(t); refreshPreview(); }
   });
   modal.addEventListener('change', e => {
     const t = e.target;
-    if (t.type === 'radio') { document.querySelectorAll('input[name="' + t.name + '"]').forEach(r => r.closest('.chip').classList.toggle('on', r.checked)); return; }
+    if (t.type === 'radio') { document.querySelectorAll('input[name="' + t.name + '"]').forEach(r => r.closest('.chip').classList.toggle('on', r.checked)); if (rdraft) refreshRefund(); return; }
+    if (rdraft) { if (t.type === 'checkbox') t.closest('.chip').classList.toggle('on', t.checked); refreshRefund(); return; }
     if (!draft) return;
     if (t.matches('select,input[type=checkbox],input[type=date]')) { apply(t); rerenderForm(); }
   });
@@ -522,7 +659,7 @@
         const j = JSON.parse(rd.result);
         if (!j || j.v !== 1 || !Array.isArray(j.people) || !Array.isArray(j.expenses)) throw new Error('bad');
         if (!confirm('Replace everything on this device with the backup (' + j.expenses.length + ' expenses, ' + j.people.length + ' people)?')) return;
-        S = Object.assign(defaults(), j); persist(); view = 'expenses'; render(); toast('Backup restored');
+        S = hydrate(j); persist(); view = 'expenses'; render(); toast('Backup restored');
       } catch (err) { toast('That file is not a Trip Split backup'); }
     };
     rd.readAsText(f);
@@ -533,5 +670,10 @@
   /* ---------- start ---------- */
   render();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    // When a newer version takes over, offer a reload instead of yanking the page (an open form would be lost).
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !updateReady) { updateReady = true; $('#hdr').innerHTML = headerHTML(); } });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 })();

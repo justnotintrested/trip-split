@@ -111,4 +111,6 @@ tfoot td{font-weight:700}
 .radio{display:flex;gap:8px;margin:4px 0}
 .radio .chip{flex:1;justify-content:center}
 a{color:var(--acc)}
+.gain{color:var(--good);white-space:nowrap}
+.card s{opacity:.7}
 @media (min-width:700px){.sheet{border-radius:18px;margin-bottom:4vh}#modal.open{align-items:center}}

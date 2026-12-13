@@ -8,6 +8,20 @@
   const DEFAULT_CATS = ['Food', 'Drinks', 'Stay', 'Transport', 'Fuel & tolls', 'Activities', 'Tickets', 'Shopping', 'Misc'];
   const RULE_LABEL = Object.fromEntries(C.RULES);
 
+  // When this page runs inside another app (the Scriptable iPhone app), that app sets window.__TS_HOST and keeps the
+  // data in a file. In a normal browser HOST is null and everything works exactly as before, using localStorage.
+  const HOST = window.__TS_HOST || null;
+  const store = HOST
+    ? (() => {
+      const mem = Object.assign({}, HOST.store || {});
+      return {
+        get: k => (k in mem ? mem[k] : null),
+        set: (k, v) => { mem[k] = String(v); if (k === KEY) HOST.changed(mem[k]); },
+        remove: k => { delete mem[k]; if (k === KEY) HOST.changed(null); }
+      };
+    })()
+    : { get: k => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v), remove: k => localStorage.removeItem(k) };
+
   /* ---------- helpers ---------- */
   const $ = (s, r) => (r || document).querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,6 +33,24 @@
   const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
   let tt;
   function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), 2800); }
+  // confirm()/alert() do not work in every host (the Scriptable web view), so there we show our own dialog instead.
+  function dialog(msg, buttons) {
+    const el = document.createElement('div');
+    el.className = 'dlg';
+    el.innerHTML = '<div class="back"></div><div class="box"><p></p><div class="row gap"></div></div>';
+    el.querySelector('p').textContent = msg;
+    const row = el.querySelector('.row');
+    buttons.forEach(b => {
+      const x = document.createElement('button');
+      x.className = 'btn' + (b[2] ? ' pri' : '');
+      x.textContent = b[0];
+      x.addEventListener('click', () => { el.remove(); if (b[1]) b[1](); });
+      row.appendChild(x);
+    });
+    document.body.appendChild(el);
+  }
+  function ask(msg, yes) { if (HOST) dialog(msg, [['Cancel', null], ['OK', yes, true]]); else if (confirm(msg)) yes(); }
+  function tell(msg) { if (HOST) dialog(msg, [['OK', null, true]]); else alert(msg); }
 
   /* ---------- state ---------- */
   function defaults() {
@@ -34,32 +66,32 @@
     s.expenses.forEach(e => { if (!Array.isArray(e.refunds)) e.refunds = []; });
     return s;
   }
-  function hasPre() { try { return !!localStorage.getItem(PRE_KEY); } catch (e) { return false; } }
+  function hasPre() { try { return !!store.get(PRE_KEY); } catch (e) { return false; } }
   function load() {
     let raw = null;
-    try { raw = localStorage.getItem(KEY); } catch (e) { return defaults(); }
+    try { raw = store.get(KEY); } catch (e) { return defaults(); }
     if (!raw) return defaults();
     let j = null;
     try { j = JSON.parse(raw); } catch (e) { /* handled below */ }
     if (!j || j.v !== 1 || !Array.isArray(j.people) || !Array.isArray(j.expenses)) {
       // Never let a save we cannot read be silently replaced by an empty trip: keep a copy aside.
-      try { localStorage.setItem(KEY + '.unreadable', raw); } catch (e) { /* ignore */ }
+      try { store.set(KEY + '.unreadable', raw); } catch (e) { /* ignore */ }
       setTimeout(() => toast('⚠ Saved data could not be read. A copy was kept on this device.'), 300);
       return defaults();
     }
     // First time this device runs a newer version: keep an untouched copy of the data as it was.
     if ((j.appRev || 1) < APP_REV) {
-      try { if (!localStorage.getItem(PRE_KEY)) localStorage.setItem(PRE_KEY, raw); } catch (e) { /* ignore */ }
+      try { if (!store.get(PRE_KEY)) store.set(PRE_KEY, raw); } catch (e) { /* ignore */ }
     }
     return hydrate(j);
   }
   let S = load(), L = null, view = 'expenses';
   const filt = { q: '', cat: '', payer: '' };
   const expanded = new Set();
-  let draft = null, editingId = null, rdraft = null, updateReady = false;
+  let draft = null, editingId = null, rdraft = null, updateReady = false, savedAt = '';
 
   function persist() {
-    try { S.appRev = APP_REV; localStorage.setItem(KEY, JSON.stringify(S)); return true; }
+    try { S.appRev = APP_REV; store.set(KEY, JSON.stringify(S)); return true; }
     catch (e) { toast('⚠ Could not save on this device. Export a backup now.'); return false; }
   }
   function save() { S.changes = (S.changes || 0) + 1; persist(); render(); }
@@ -80,8 +112,8 @@
   function headerHTML() {
     const n = S.changes || 0;
     const upd = updateReady ? '<div class="banner">✨ A new version is ready <button class="btn sm" data-a="reloadapp">Reload</button></div>' : '';
-    const banner = upd + (n >= 10 ? `<div class="banner">⚠ ${n} changes since your last backup <button class="btn sm" data-a="exportjson">Back up now</button></div>` : '');
-    return `<div class="hrow"><div><h1>${esc(S.trip.name)}</h1><small>${S.expenses.length} expenses · ${S.people.length} people</small></div><div class="tot">${inr(L.total)}<small>total spent</small></div></div>${banner}`;
+    const banner = upd + (n >= 10 && !HOST ? `<div class="banner">⚠ ${n} changes since your last backup <button class="btn sm" data-a="exportjson">Back up now</button></div>` : '');
+    return `<div class="hrow"><div><h1>${esc(S.trip.name)}</h1><small>${S.expenses.length} expenses · ${S.people.length} people${HOST && savedAt ? ' · ✓ saved ' + esc(savedAt) : ''}</small></div><div class="tot">${inr(L.total)}<small>total spent</small></div></div>${banner}`;
   }
   function emptyState(icon, title, text, btn, action) {
     return `<div class="empty"><div class="big">${icon}</div><h3>${esc(title)}</h3><p>${esc(text)}</p>${btn ? `<button class="btn pri" data-a="${action}">${esc(btn)}</button>` : ''}</div>`;
@@ -226,13 +258,15 @@
     return `<h2>Trip</h2><div class="card"><label class="f">Trip name<input type="text" data-s="tripname" value="${esc(S.trip.name)}"></label>
       <label class="f" style="margin-top:8px">Overall budget (₹, optional)<input type="number" inputmode="decimal" min="0" data-s="tripbudget" value="${esc(S.trip.budget)}"></label></div>
       <h2>Categories &amp; budgets</h2><div class="card">${cats}<div class="row gap"><input type="text" id="newcat" placeholder="New category" class="grow"><button class="btn sm" data-a="addcat">Add</button></div></div>
-      <h2>Backup &amp; export</h2><div class="card">
+      <h2>Backup &amp; export</h2><div class="card">${HOST ? `
+        <p class="hint" style="margin-top:0">Your data is saved automatically in the Scriptable folder on this iPhone (Files app › Scriptable › TripSplit › data.json), and a daily backup copy is kept. To restore a backup file, run the script from Scriptable and choose "Import a backup".</p>
+        <div class="row gap"><button class="btn sm pri" data-a="exportjson">Save a backup copy to Files</button><button class="btn sm" data-a="exportcsv">Export expenses (CSV for Excel)</button></div></div>` : `
         <p class="hint" style="margin-top:0">Your data lives only in this browser on this device. Back it up regularly. Last backup: <b>${esc(lb)}</b></p>
         <div class="row gap"><button class="btn sm pri" data-a="exportjson">Download backup</button><button class="btn sm" data-a="importjson">Restore from backup</button><button class="btn sm" data-a="exportcsv">Export expenses (CSV for Excel)</button></div></div>
-      <h2>Install on your phone</h2><div class="card hint">Open this page in Chrome (Android) or Safari (iPhone), then use <b>Add to Home screen</b>. After the first load it works without internet.</div>
+      <h2>Install on your phone</h2><div class="card hint">Open this page in Chrome (Android) or Safari (iPhone), then use <b>Add to Home screen</b>. After the first load it works without internet.</div>`}
       <h2>Danger zone</h2><div class="card"><button class="btn danger sm" data-a="reset">Erase everything on this device</button></div>
-      ${hasPre() ? '<div class="card"><div class="hint" style="margin-top:0">A safety copy of your data from before the last update is kept on this device.</div><button class="btn sm" data-a="restorepre">Recover data from before the update</button></div>' : ''}
-      <p class="hint" style="text-align:center">Trip Split · version ${APP_REV}</p>`;
+      ${hasPre() && !HOST ? '<div class="card"><div class="hint" style="margin-top:0">A safety copy of your data from before the last update is kept on this device.</div><button class="btn sm" data-a="restorepre">Recover data from before the update</button></div>' : ''}
+      <p class="hint" style="text-align:center">Trip Split · version ${APP_REV}${HOST ? ' · Scriptable' : ''}</p>`;
   }
 
   /* ---------- modal ---------- */
@@ -430,10 +464,8 @@
   }
   function deletePerson(id) {
     const p = S.people.find(x => x.id === id);
-    if (usedBy(id)) { alert(p.name + ' already has expenses or payments recorded, so they cannot be deleted. Set a "Left on" date instead.'); return; }
-    if (!confirm('Delete ' + p.name + '?')) return;
-    S.people = S.people.filter(x => x.id !== id);
-    closeModal(); save();
+    if (usedBy(id)) { tell(p.name + ' already has expenses or payments recorded, so they cannot be deleted. Set a "Left on" date instead.'); return; }
+    ask('Delete ' + p.name + '?', () => { S.people = S.people.filter(x => x.id !== id); closeModal(); save(); });
   }
 
   /* ---------- payments / kitty ---------- */
@@ -539,21 +571,25 @@
   function deleteRefund() {
     const eid = rdraft.expId, rid = rdraft.refundId;
     const e = S.expenses.find(x => x.id === eid);
-    if (!e || !confirm('Delete this refund? The expense goes back to its earlier cost.')) return;
-    e.refunds = (e.refunds || []).filter(x => x.id !== rid);
-    closeModal(); save(); toast('Refund deleted');
+    if (!e) return;
+    ask('Delete this refund? The expense goes back to its earlier cost.', () => {
+      e.refunds = (e.refunds || []).filter(x => x.id !== rid);
+      closeModal(); save(); toast('Refund deleted');
+    });
   }
   function restorePre() {
+    let j = null;
     try {
-      const j = JSON.parse(localStorage.getItem(PRE_KEY));
+      j = JSON.parse(store.get(PRE_KEY));
       if (!j || !Array.isArray(j.people) || !Array.isArray(j.expenses)) throw new Error('bad');
-      if (!confirm('Replace what is on this device now with the copy from before the update (' + j.expenses.length + ' expenses)? Anything added since then will be lost.')) return;
-      S = hydrate(j); persist(); view = 'expenses'; render(); toast('Recovered');
-    } catch (err) { toast('Could not read the safety copy'); }
+    } catch (err) { toast('Could not read the safety copy'); return; }
+    ask('Replace what is on this device now with the copy from before the update (' + j.expenses.length + ' expenses)? Anything added since then will be lost.',
+      () => { S = hydrate(j); persist(); view = 'expenses'; render(); toast('Recovered'); });
   }
 
   /* ---------- export / import / share ---------- */
   function download(name, text, type) {
+    if (HOST) { HOST.command({ t: 'export', name, text }); toast('Saved in Files › Scriptable › TripSplit › exports'); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type }));
     a.download = name; document.body.appendChild(a); a.click();
@@ -565,6 +601,7 @@
     return t;
   }
   function copyText(txt) {
+    if (HOST) { HOST.command({ t: 'copy', text: txt }); toast('Copied'); return; }
     const fallback = () => { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('Copied'); } catch (e) { prompt('Copy this text:', txt); } ta.remove(); };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('Copied'), fallback); else fallback();
   }
@@ -576,7 +613,7 @@
     newexp: () => { if (!S.people.length) { toast('Add people first'); view = 'people'; render(); return; } openEditor(null); },
     editexp: t => openEditor(S.expenses.find(e => e.id === t.dataset.id)),
     dupexp: t => openEditor(S.expenses.find(e => e.id === t.dataset.id), true),
-    delexp: t => { const e = S.expenses.find(x => x.id === t.dataset.id); if (e && confirm('Delete "' + e.desc + '"?')) { S.expenses = S.expenses.filter(x => x.id !== e.id); save(); toast('Deleted'); } },
+    delexp: t => { const e = S.expenses.find(x => x.id === t.dataset.id); if (e) ask('Delete "' + e.desc + '"?', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); save(); toast('Deleted'); }); },
     toggle: t => { const id = t.dataset.id; if (expanded.has(id)) expanded.delete(id); else expanded.add(id); refreshList(); },
     newrefund: t => openRefund(t.dataset.id, null),
     editrefund: t => openRefund(t.dataset.id, t.dataset.rid),
@@ -603,15 +640,18 @@
     markpaid: t => openPay({ from: t.dataset.from, to: t.dataset.to, amount: +t.dataset.amt }),
     newpay: () => { if (S.people.length < 1) return toast('Add people first'); openPay({}); },
     savepay: () => savePay(),
-    delpay: t => { if (confirm('Delete this recorded payment?')) { S.settlements = S.settlements.filter(s => s.id !== t.dataset.id); save(); } },
+    delpay: t => { const id = t.dataset.id; ask('Delete this recorded payment?', () => { S.settlements = S.settlements.filter(s => s.id !== id); save(); }); },
     addcat: () => { const el = $('#newcat'), v = el.value.trim(); if (!v) return; if (S.categories.some(c => c.toLowerCase() === v.toLowerCase())) return toast('That category exists'); S.categories.push(v); save(); },
-    delcat: t => { const c = t.dataset.cat; if (confirm('Remove category "' + c + '"? Existing expenses keep it.')) { S.categories = S.categories.filter(x => x !== c); delete S.budgets[c]; save(); } },
-    exportjson: () => { download('trip-split-backup-' + todayStr() + '.json', JSON.stringify(S, null, 1), 'application/json'); S.changes = 0; S.lastBackup = new Date().toISOString(); persist(); render(); toast('Backup downloaded'); },
+    delcat: t => { const c = t.dataset.cat; ask('Remove category "' + c + '"? Existing expenses keep it.', () => { S.categories = S.categories.filter(x => x !== c); delete S.budgets[c]; save(); }); },
+    exportjson: () => { download('trip-split-backup-' + todayStr() + '.json', JSON.stringify(S, null, 1), 'application/json'); S.changes = 0; S.lastBackup = new Date().toISOString(); persist(); render(); if (!HOST) toast('Backup downloaded'); },
     importjson: () => { $('#importfile').click(); },
     exportcsv: () => download('trip-expenses-' + todayStr() + '.csv', C.toCSV(S, L), 'text/csv;charset=utf-8'),
     copysummary: () => copyText(summaryText()),
-    wasummary: () => window.open('https://wa.me/?text=' + encodeURIComponent(summaryText()), '_blank', 'noopener'),
-    reset: () => { if (confirm('Erase ALL trip data on this device?') && confirm('Really erase everything? This cannot be undone unless you have a backup.')) { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } S = defaults(); view = 'expenses'; persist(); render(); toast('All data erased'); } }
+    wasummary: () => { if (HOST) HOST.command({ t: 'open', url: 'whatsapp://send?text=' + encodeURIComponent(summaryText()) }); else window.open('https://wa.me/?text=' + encodeURIComponent(summaryText()), '_blank', 'noopener'); },
+    reset: () => ask('Erase ALL trip data on this device?', () => ask('Really erase everything? This cannot be undone unless you have a backup.', () => {
+      try { store.remove(KEY); } catch (e) { /* ignore */ }
+      S = defaults(); view = 'expenses'; persist(); render(); toast('All data erased');
+    }))
   };
 
   document.addEventListener('click', ev => {
@@ -658,8 +698,8 @@
       try {
         const j = JSON.parse(rd.result);
         if (!j || j.v !== 1 || !Array.isArray(j.people) || !Array.isArray(j.expenses)) throw new Error('bad');
-        if (!confirm('Replace everything on this device with the backup (' + j.expenses.length + ' expenses, ' + j.people.length + ' people)?')) return;
-        S = hydrate(j); persist(); view = 'expenses'; render(); toast('Backup restored');
+        ask('Replace everything on this device with the backup (' + j.expenses.length + ' expenses, ' + j.people.length + ' people)?',
+          () => { S = hydrate(j); persist(); view = 'expenses'; render(); toast('Backup restored'); });
       } catch (err) { toast('That file is not a Trip Split backup'); }
     };
     rd.readAsText(f);
@@ -669,8 +709,16 @@
 
   /* ---------- start ---------- */
   render();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  if (HOST) {
+    window.__tsAck = t => { savedAt = t; $('#hdr').innerHTML = headerHTML(); };   // the host confirms each save
+    // Links cannot navigate inside the host's web view: hand them to the host to open.
+    document.addEventListener('click', ev => {
+      const a = ev.target.closest('a[href]');
+      if (a) { ev.preventDefault(); HOST.command({ t: 'open', url: a.href }); }
+    });
+  }
+  if (!HOST && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if (!HOST && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     // When a newer version takes over, offer a reload instead of yanking the page (an open form would be lost).
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !updateReady) { updateReady = true; $('#hdr').innerHTML = headerHTML(); } });

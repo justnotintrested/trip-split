@@ -112,5 +112,9 @@ tfoot td{font-weight:700}
 .radio .chip{flex:1;justify-content:center}
 a{color:var(--acc)}
 .gain{color:var(--good);white-space:nowrap}
+.dlg{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:16px}
+.dlg .box{position:relative;background:var(--card);border-radius:16px;padding:16px;width:min(100%,380px);box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.dlg .box p{margin:0 0 12px;white-space:pre-wrap}
+.dlg .row{justify-content:flex-end;margin:0}
 .card s{opacity:.7}
 @media (min-width:700px){.sheet{border-radius:18px;margin-bottom:4vh}#modal.open{align-items:center}}

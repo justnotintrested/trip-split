@@ -32,6 +32,20 @@ Everything is stored in the browser on the device you use (localStorage). That m
 - Clearing site data or uninstalling the browser erases it. Use **More → Download backup** regularly. The app reminds you after 10 changes.
 - To move to another device: download a backup, open the app there, and use **Restore from backup**.
 
+## iPhone: run it inside the Scriptable app (optional)
+
+The same app also runs inside [Scriptable](https://scriptable.app) (free iPhone app). Data is then kept in a file (`Files > Scriptable > TripSplit > data.json`, iCloud if Scriptable's iCloud is on) instead of the browser, a daily backup is kept, and Scriptable can show a home-screen or lock-screen widget with the total and who owes whom.
+
+1. Publish this repository on GitHub Pages (above). Check that `https://<you>.github.io/<repo>/scriptable/TripSplit.js` opens as text.
+2. In Scriptable create a new script and paste the contents of `scriptable/Install Trip Split.js` (edit the address in its first line if your user name or repo differs). Run it once. It installs a script called **Trip Split**.
+3. Open **Trip Split** in Scriptable. The menu offers: Open Trip Split, Import a backup file, Preview widget, Update the app.
+4. To move a trip over from the browser version: in the browser app use More > Download backup, then in Scriptable choose Import a backup file.
+5. Widget: long-press the home screen > + > Scriptable, then edit the widget and choose the script Trip Split.
+
+The browser version and the Scriptable version keep separate data. Use one of them for a trip.
+
+`scriptable/TripSplit.js` is generated: after changing `app.js`, `core.js`, `styles.css` or `index.html`, run `node scriptable/build.js` and commit the result. Phones update with **Update the app** in the menu.
+
 ## Updating the app without losing data
 
 Trip data is stored in the browser under the key `tripSplit.v1`, separate from the app files, so publishing a new version never touches it. Rules to keep it that way:

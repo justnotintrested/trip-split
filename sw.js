@@ -1,4 +1,4 @@
-const CACHE = 'trip-split-v2';
+const CACHE = 'trip-split-v3';
 const FILES = ['./', 'index.html', 'styles.css', 'core.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 
 // Install: fetch every file fresh (bypassing the browser's HTTP cache) so the new cache is one consistent

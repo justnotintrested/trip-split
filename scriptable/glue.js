@@ -118,16 +118,27 @@ function writeData(text) {
 }
 
 // ------------------------------------------------------------------ the app screen
-const Core = (function () {
-  const m = { exports: {} };
-  (new Function('module', 'exports', CORE_SRC))(m, m.exports);
-  return m.exports;
-})();
+// The calculation engine is only needed by the widget, so it is built on first use: a problem there can never stop the app screen.
+let coreCache = null;
+function getCore() {
+  if (!coreCache) {
+    const m = { exports: {} };
+    (new Function('module', 'exports', CORE_SRC))(m, m.exports);
+    coreCache = m.exports;
+  }
+  return coreCache;
+}
 
 function hostScript(raw) {
   const store = raw ? { 'tripSplit.v1': raw } : {};
   const json = JSON.stringify(store).replace(/</g, '\\u003c');   // data must never be able to close the script tag
-  return 'window.__TS_HOST=(function(){var h={store:' + json + ',seq:0,sent:0,latest:undefined,cmds:[],waiter:null};' +
+  // Errors inside the page are collected and also drawn on the screen, so a failure is never just a black screen.
+  const errors = 'window.__tsErrors=[];function tsShow(m){window.__tsErrors.push(m);try{var d=document.createElement("pre");' +
+    'd.style.cssText="position:fixed;left:8px;right:8px;top:8px;z-index:99;background:#fee;color:#900;padding:8px;font:12px monospace;white-space:pre-wrap;border-radius:8px";' +
+    'd.textContent="Trip Split error: "+m;(document.body||document.documentElement).appendChild(d);}catch(x){}}' +
+    'window.addEventListener("error",function(e){tsShow((e.message||"error")+" ("+String(e.filename||"").split("/").pop()+":"+e.lineno+")");});' +
+    'window.addEventListener("unhandledrejection",function(e){tsShow("promise: "+(e.reason&&e.reason.message||e.reason));});';
+  return errors + 'window.__TS_HOST=(function(){var h={store:' + json + ',seq:0,sent:0,latest:undefined,cmds:[],waiter:null};' +
     'function poke(){if(h.waiter){var w=h.waiter;h.waiter=null;w();}}' +
     'h.changed=function(v){h.latest=v;h.seq++;poke();};' +
     'h.command=function(c){h.cmds.push(c);h.seq++;poke();};' +
@@ -140,8 +151,9 @@ function buildHTML(raw) {
   return PAGE_SRC.replace('/*__HOST__*/', function () { return host; });
 }
 
-const WAIT_JS = 'window.__TS_HOST.wait(function (m) { completion(m); });';
+const POLL_MS = 1500;   // while the screen is open, check for changes this often
 const FINAL_JS = 'window.__TS_HOST.take();';
+const PROBE_JS = 'JSON.stringify({errs:window.__tsErrors||[],alive:!!document.querySelector("#hdr h1"),state:document.readyState,w:window.innerWidth,h:window.innerHeight,kids:document.body?document.body.children.length:-1,len:document.documentElement.outerHTML.length})';
 
 async function runCommand(c) {
   try {
@@ -187,24 +199,45 @@ async function openTracker() {
   if (state.notice) await info('Trip Split', state.notice);
   const wv = new WebView();
   await wv.loadHTML(buildHTML(state.raw));
-  let closed = false;
-  const presented = wv.present(true).then(function () { closed = true; }, function () { closed = true; });
-  const ctx = { written: state.raw };
-  let idle = 0;
-  // Save every change straight away: the page reports each change and we write it to the file.
-  while (!closed && idle < 3) {
-    let msg = null;
+  const ctx = { written: state.raw, report: null };
+  let busy = false;
+  let ticks = 0;
+  // While the screen is open, look at it regularly and write any change to the file straight away.
+  const timer = Timer.schedule(POLL_MS, true, async function () {
+    if (busy) return;
+    busy = true;
     try {
-      msg = await Promise.race([wv.evaluateJavaScript(WAIT_JS, true), presented.then(function () { return null; })]);
-    } catch (e) { console.error('live save unavailable, saving on close instead: ' + e); break; }
-    if (typeof msg === 'string' && msg) { idle = 0; await handleMessage(wv, msg, ctx); } else if (!closed) { idle++; }
-  }
-  await presented;
-  // Final save when the screen is closed (also covers any change made while live saving was unavailable).
+      ticks++;
+      if (ticks === 1) {
+        try { ctx.report = JSON.parse(await wv.evaluateJavaScript(PROBE_JS, false)); } catch (e) { ctx.report = { errs: ['could not look inside the page: ' + e] }; }
+      }
+      const last = await wv.evaluateJavaScript(FINAL_JS, false);
+      if (typeof last === 'string') await handleMessage(wv, last, ctx);
+    } catch (e) { console.error('live save: ' + e); }
+    busy = false;
+  });
+  await wv.present(true);
+  timer.invalidate();
+  // Final save when the screen is closed, so nothing is lost even if saving while open did not work.
   try {
     const last = await wv.evaluateJavaScript(FINAL_JS, false);
     if (typeof last === 'string') await handleMessage(null, last, ctx);
   } catch (e) { console.error('final save: ' + e); }
+  // If the screen had trouble, say what was seen, so it can be fixed instead of leaving a mystery.
+  const r = ctx.report;
+  if (r && ((r.errs && r.errs.length) || r.alive === false)) {
+    await info('Trip Split screen problem', (r.errs && r.errs.length ? r.errs.join('\n') + '\n' : '') + JSON.stringify(r));
+  }
+}
+
+// A plain page with no app code, to check that Scriptable can show web pages on this phone at all.
+async function testScreen() {
+  const wv = new WebView();
+  await wv.loadHTML('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>' +
+    '<body style="font:20px -apple-system,sans-serif;padding:24px;background:#ffffff;color:#000000"><h1>Screen test</h1>' +
+    '<p>If you can read this, Scriptable can show web pages.</p><p id="t">JavaScript is off.</p>' +
+    '<script>document.getElementById("t").textContent="JavaScript works. Screen "+window.innerWidth+" x "+window.innerHeight;</script></body></html>');
+  await wv.present(true);
 }
 
 // ------------------------------------------------------------------ import / update
@@ -288,7 +321,7 @@ async function buildWidget(family) {
     add('Open the app to start your trip.', 12, false, dim, 3);
     return w;
   }
-  const L = Core.compute(trip);
+  const L = getCore().compute(trip);
   const nameOf = function (id) {
     if (id === 'kitty') return 'Kitty';
     const p = trip.people.find(function (x) { return x.id === id; });
@@ -336,17 +369,27 @@ async function showMenu() {
   a.addAction('Import a backup file');
   a.addAction('Preview widget');
   a.addAction('Update the app');
+  a.addAction('Test the screen (troubleshooting)');
   a.addCancelAction('Close');
   const i = await a.presentSheet();
   if (i === 0) await openTracker();
   else if (i === 1) await importBackup();
   else if (i === 2) { const w = await buildWidget('medium'); await w.presentMedium(); }
   else if (i === 3) await updateApp();
+  else if (i === 4) await testScreen();
 }
 
 async function main() {
   if (config.runsInWidget) {
-    const w = await buildWidget(config.widgetFamily);
+    let w;
+    try {
+      w = await buildWidget(config.widgetFamily);
+    } catch (e) {
+      w = new ListWidget();
+      const t = w.addText('Trip Split widget problem: ' + String((e && e.message) || e));
+      t.font = Font.systemFont(11);
+      t.minimumScaleFactor = 0.5;
+    }
     Script.setWidget(w);
     Script.complete();
     return;

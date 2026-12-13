@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const VERSION = '2.1';
+const VERSION = '2.2';
 const UPDATE_URL = 'https://justnotintrested.github.io/trip-split/scriptable/TripSplit.js';
 
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
